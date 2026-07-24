@@ -1,4 +1,4 @@
-# 🌐 INEC Polling Unit Data Processor
+#  INEC Polling Unit Data Processor
 
 A data pipeline for scraping, updating, and synchronizing Nigeria's INEC polling unit records with existing master data.
 
@@ -99,3 +99,10 @@ Independent National Electoral Commission (INEC)
 
 Polling Unit Locator:
 https://inecnigeria.org/polling-units/
+
+---
+
+## 👤 Author
+
+**Emmanuel Achugo**  
+Data Analyst | Machine Learning & Predictive Analytics
