@@ -1,6 +1,6 @@
 #  INEC Polling Unit Data Processor
 
-A data pipeline for scraping, updating, and synchronizing Nigeria's INEC polling unit records with existing master data.
+An automated ETL pipeline for scraping, updating, and synchronizing Nigeria's INEC polling unit records with existing master data.
 
 ---
 
