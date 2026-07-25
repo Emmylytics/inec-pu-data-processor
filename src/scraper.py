@@ -43,18 +43,23 @@ async def scrape_state(state: str):
         page = await context.new_page()
 
         # Increase Playwright timeouts
-        page.set_default_timeout(60000)
-        page.set_default_navigation_timeout(60000)
+        page.set_default_timeout(120000)  # Increased to 2 minutes
+        page.set_default_navigation_timeout(120000)
 
         print("=" * 70)
         print(f"OPENING INEC POLLING UNIT LOCATOR: {state}")
         print("=" * 70)
 
-        await page.goto(
-            URL,
-            wait_until="domcontentloaded",
-            timeout=60000
-        )
+        try:
+            await page.goto(
+                URL,
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
+        except Exception as e:
+            print(f"Error loading page: {e}")
+            await browser.close()
+            raise
 
         # ============================================================
         # WAIT FOR STATE DROPDOWN TO BE FULLY LOADED
@@ -82,13 +87,17 @@ async def scrape_state(state: str):
                 
         except Exception as e:
             print(f"Error waiting for state dropdown: {e}")
-
-            await page.wait_for_function("""
-                () => {
-                    const select = document.querySelector('#statePoll');
-                    return select && select.options.length > 1;
-                }
-            """, timeout=30000)
+            try:
+                await page.wait_for_function("""
+                    () => {
+                        const select = document.querySelector('#statePoll');
+                        return select && select.options.length > 1;
+                    }
+                """, timeout=30000)
+            except Exception as e2:
+                print(f"Failed to load state dropdown: {e2}")
+                await browser.close()
+                raise
 
         # ----------------------------------------------------
         # SELECT STATE
@@ -126,18 +135,24 @@ async def scrape_state(state: str):
             await browser.close()
             raise ValueError(f"'{state}' is not a valid INEC state.")
 
+        # Wait for LGA dropdown to populate
         await page.wait_for_timeout(3000)
 
         # ----------------------------------------------------
         # GET LGAs
         # ----------------------------------------------------
 
-        await page.wait_for_function("""
-            () => {
-                const lga = document.querySelector("#lgaPoll");
-                return lga && lga.options.length > 1;
-            }
-        """, timeout=30000)
+        try:
+            await page.wait_for_function("""
+                () => {
+                    const lga = document.querySelector("#lgaPoll");
+                    return lga && lga.options.length > 1;
+                }
+            """, timeout=30000)
+        except Exception as e:
+            print(f"Error waiting for LGA dropdown: {e}")
+            await browser.close()
+            raise
 
         lga_options = await page.locator("#lgaPoll option").evaluate_all(
             """
@@ -173,20 +188,29 @@ async def scrape_state(state: str):
                 f"LGA: {lga}"
             )
 
-            # Select LGA
-            await page.locator(
-                "#lgaPoll"
-            ).select_option(
-                label=lga
-            )
+            # Select LGA with retry
+            for attempt in range(3):
+                try:
+                    await page.locator("#lgaPoll").select_option(label=lga)
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        print(f"Error selecting LGA {lga} after 3 attempts: {e}")
+                        continue
+                    await page.wait_for_timeout(1000)
 
-            await page.wait_for_function("""
-            () => {
-            const ward = document.querySelector("#wardPoll");
-            return ward && ward.options.length > 1;
-                }
-            """, timeout=30000
-            )
+            # Wait for ward dropdown to populate
+            try:
+                await page.wait_for_function("""
+                () => {
+                const ward = document.querySelector("#wardPoll");
+                return ward && ward.options.length > 1;
+                    }
+                """, timeout=30000
+                )
+            except Exception as e:
+                print(f"    Ward dropdown not populated for LGA {lga}: {e}")
+                continue
 
             # ------------------------------------------------
             # GET WARDS
@@ -208,11 +232,12 @@ async def scrape_state(state: str):
                 if ward and ward.upper() != "CHOOSE WARD":
                     wards.append(ward)
 
-            print(f"Found {len(wards)} wards.")
-            for w in wards[:5]:
-                print(f"        - {w}")
-            if len(wards) > 5:
-                print(f"        ... and {len(wards) - 5} more")
+            print(f"    Found {len(wards)} wards.")
+            if wards:
+                for w in wards[:5]:
+                    print(f"        - {w}")
+                if len(wards) > 5:
+                    print(f"        ... and {len(wards) - 5} more")
 
             # =================================================
             # LOOP THROUGH WARDS
@@ -224,107 +249,139 @@ async def scrape_state(state: str):
                     f"    [{ward_number}/{len(wards)}] Ward: {ward}"
                 )
 
-                # Select ward
-                await page.locator("#wardPoll").select_option(label=ward)
-
-                await page.wait_for_timeout(500)
-
-                await page.locator("#search_poll_btn").click()
-
                 try:
-                    await page.locator("table").wait_for(
-                        state="visible", timeout=15000
-                    )
-                except Exception:
-                    print("        No results table found.")
-                    continue
+                    # Select ward
+                    await page.locator("#wardPoll").select_option(label=ward)
+                    await page.wait_for_timeout(500)
 
-                # =================================================
-                # HANDLE PAGINATION
-                # =================================================
+                    # Click search button
+                    await page.locator("#search_poll_btn").click()
 
-                current_page = 1
-                ward_total = 0
-
-                while True:
-                    print(f"        Scraping page {current_page}...")
-
-                    # ------------------------------------------------
-                    # EXTRACT TABLE ROWS FROM CURRENT PAGE
-                    # ------------------------------------------------
-
-                    rows = page.locator("table tr")
-                    page_count = 0
-
-                    for row_number in range(1, await rows.count()):
-                        row = rows.nth(row_number)
-                        cells = row.locator("td")
-
-                        values = []
-                        for cell_number in range(await cells.count()):
-                            value = await cells.nth(cell_number).inner_text()
-                            values.append(value.strip())
-
-                        if len(values) == 3:
-                            all_results.append(
-                                {
-                                    "STATE": state,
-                                    "LGA": lga,
-                                    "WARD": ward,
-                                    "DELIMITATION": values[0],
-                                    "INEC_PU_NAME": values[1],
-                                    "REMARKS": values[2],
-                                }
+                    # Wait for results to appear - try multiple times
+                    table_found = False
+                    for attempt in range(3):
+                        try:
+                            await page.locator("table").wait_for(
+                                state="visible", timeout=15000
                             )
-                            page_count += 1
+                            table_found = True
+                            break
+                        except Exception:
+                            if attempt < 2:
+                                await page.wait_for_timeout(2000)
+                                continue
+                            else:
+                                print("        No results table found after retries.")
+                                break
 
-                    ward_total += page_count
-                    print(f"        Found {page_count} PUs on page {current_page}")
+                    if not table_found:
+                        continue
 
-                    # ------------------------------------------------
-                    # CHECK FOR NEXT PAGE
-                    # ------------------------------------------------
+                    # =================================================
+                    # HANDLE PAGINATION
+                    # =================================================
 
-                    pagination_exists = await page.locator("div.dataTables_paginate").count() > 0
-                    
-                    if not pagination_exists:
+                    current_page = 1
+                    ward_total = 0
+                    max_pages = 50  # Safety limit
 
-                        break
-                    
-                    next_button = page.locator(
-                        "a.next:not([style*='display: none'])"
-                    ).or_(page.locator(
-                        "a[aria-label='Next']:not([style*='display: none'])"
-                    ))
-                    
-                    next_exists = await next_button.count() > 0
-                    
-                    if not next_exists:
-                        break
-                    
-                    is_next_visible = await next_button.first.is_visible()
-                    
-                    if not is_next_visible:
-                        break
-                    
-                    is_disabled = await next_button.first.get_attribute("disabled") is not None
-                    if is_disabled:
-                        break
-                    
-                    class_attribute = await next_button.first.get_attribute("class")
-                    if class_attribute and "disabled" in class_attribute:
-                        break
-                    
-                    try:
-                        await next_button.first.click()
-                        await page.wait_for_timeout(2000)
-                        await page.locator("table").wait_for(state="visible", timeout=10000)
-                        current_page += 1
-                    except Exception as e:
-                        print(f"        Error clicking next button: {e}")
-                        break
+                    while current_page <= max_pages:
+                        print(f"        Scraping page {current_page}...")
 
-                print(f"        Total PUs for this ward: {ward_total}")
+                        # ------------------------------------------------
+                        # EXTRACT TABLE ROWS FROM CURRENT PAGE
+                        # ------------------------------------------------
+
+                        try:
+                            rows = page.locator("table tr")
+                            page_count = 0
+
+                            for row_number in range(1, await rows.count()):
+                                row = rows.nth(row_number)
+                                cells = row.locator("td")
+
+                                values = []
+                                for cell_number in range(await cells.count()):
+                                    value = await cells.nth(cell_number).inner_text()
+                                    values.append(value.strip())
+
+                                if len(values) == 3:
+                                    all_results.append(
+                                        {
+                                            "STATE": state,
+                                            "LGA": lga,
+                                            "WARD": ward,
+                                            "DELIMITATION": values[0],
+                                            "INEC_PU_NAME": values[1],
+                                            "REMARKS": values[2],
+                                        }
+                                    )
+                                    page_count += 1
+
+                            ward_total += page_count
+                            print(f"        Found {page_count} PUs on page {current_page}")
+
+                        except Exception as e:
+                            print(f"        Error extracting data: {e}")
+                            break
+
+                        # ------------------------------------------------
+                        # CHECK FOR NEXT PAGE
+                        # ------------------------------------------------
+
+                        try:
+                            pagination_exists = await page.locator("div.dataTables_paginate").count() > 0
+                            
+                            if not pagination_exists:
+                                break
+                            
+                            next_button = page.locator(
+                                "a.next:not([style*='display: none'])"
+                            ).or_(page.locator(
+                                "a[aria-label='Next']:not([style*='display: none'])"
+                            ))
+                            
+                            next_exists = await next_button.count() > 0
+                            
+                            if not next_exists:
+                                break
+                            
+                            is_next_visible = await next_button.first.is_visible()
+                            
+                            if not is_next_visible:
+                                break
+                            
+                            is_disabled = await next_button.first.get_attribute("disabled") is not None
+                            if is_disabled:
+                                break
+                            
+                            class_attribute = await next_button.first.get_attribute("class")
+                            if class_attribute and "disabled" in class_attribute:
+                                break
+                            
+                            # Click next button with retry
+                            for click_attempt in range(3):
+                                try:
+                                    await next_button.first.click()
+                                    break
+                                except Exception:
+                                    if click_attempt == 2:
+                                        raise
+                                    await page.wait_for_timeout(1000)
+                            
+                            await page.wait_for_timeout(2000)
+                            await page.locator("table").wait_for(state="visible", timeout=10000)
+                            current_page += 1
+                            
+                        except Exception as e:
+                            print(f"        No more pages or error: {e}")
+                            break
+
+                    print(f"        Total PUs for this ward: {ward_total}")
+
+                except Exception as e:
+                    print(f"        Error processing ward {ward}: {e}")
+                    continue
 
         await browser.close()
 
