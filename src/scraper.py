@@ -4,7 +4,6 @@ from pathlib import Path
 import pandas as pd
 from playwright.async_api import async_playwright
 
-
 # ============================================================
 # CONFIGURATION
 # ============================================================
@@ -43,7 +42,7 @@ async def scrape_state(state: str):
         page = await context.new_page()
 
         # Increase Playwright timeouts
-        page.set_default_timeout(120000)  # Increased to 2 minutes
+        page.set_default_timeout(120000)
         page.set_default_navigation_timeout(120000)
 
         print("=" * 70)
@@ -135,7 +134,6 @@ async def scrape_state(state: str):
             await browser.close()
             raise ValueError(f"'{state}' is not a valid INEC state.")
 
-        # Wait for LGA dropdown to populate
         await page.wait_for_timeout(3000)
 
         # ----------------------------------------------------
@@ -188,7 +186,6 @@ async def scrape_state(state: str):
                 f"LGA: {lga}"
             )
 
-            # Select LGA with retry
             for attempt in range(3):
                 try:
                     await page.locator("#lgaPoll").select_option(label=lga)
@@ -199,7 +196,6 @@ async def scrape_state(state: str):
                         continue
                     await page.wait_for_timeout(1000)
 
-            # Wait for ward dropdown to populate
             try:
                 await page.wait_for_function("""
                 () => {
@@ -250,14 +246,11 @@ async def scrape_state(state: str):
                 )
 
                 try:
-                    # Select ward
                     await page.locator("#wardPoll").select_option(label=ward)
                     await page.wait_for_timeout(500)
 
-                    # Click search button
                     await page.locator("#search_poll_btn").click()
 
-                    # Wait for results to appear - try multiple times
                     table_found = False
                     for attempt in range(3):
                         try:
@@ -283,7 +276,7 @@ async def scrape_state(state: str):
 
                     current_page = 1
                     ward_total = 0
-                    max_pages = 50  # Safety limit
+                    max_pages = 50
 
                     while current_page <= max_pages:
                         print(f"        Scraping page {current_page}...")
@@ -359,7 +352,6 @@ async def scrape_state(state: str):
                             if class_attribute and "disabled" in class_attribute:
                                 break
                             
-                            # Click next button with retry
                             for click_attempt in range(3):
                                 try:
                                     await next_button.first.click()
